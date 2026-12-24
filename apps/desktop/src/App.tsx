@@ -11,23 +11,15 @@ import { useDisableWebFeatures } from "./hooks/use-disable-context-menu";
 import { useUpdate } from "./hooks/use-update";
 import { useAppStore } from "./store";
 import { Toaster } from "./components/ui/toaster";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSocket } from "./rpc/manager";
 import { cn } from "./utils/tw";
 import Config from "./config";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Event } from "./constants";
-import { NotificationOverlay } from "./views/notification-overlay";
-
-interface DiscordNotificationPayload {
-  title: string;
-  body: string;
-  iconUrl: string | null;
-  deepLink: string;
-  webUrl: string;
-  notificationType: string;
-}
+import { NotificationCard, NotificationOverlay, type DiscordNotificationPayload } from "./views/notification-overlay";
 
 function App() {
   useDisableWebFeatures();
@@ -36,6 +28,19 @@ function App() {
   const location = useLocation();
   const isSettingsWindow = location.pathname === "/settings";
   const { pin } = usePin();
+  const [inlineNotification, setInlineNotification] = useState<{
+    payload: DiscordNotificationPayload;
+    x: number;
+    y: number;
+  } | null>(null);
+  const notificationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notificationSequence = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (notificationTimer.current) clearTimeout(notificationTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     const styleForLog = "font-size: 20px; color: #00dffd";
@@ -60,23 +65,36 @@ function App() {
     if (location.pathname === "/settings" || location.pathname === "/notification") return;
 
     const unlisten = listen<DiscordNotificationPayload>(Event.DiscordNotification, event => {
-      const payload = event.payload;
+      const sequence = ++notificationSequence.current;
       const placementRoot = document.getElementById("channel-placement-root");
       const placementRect = placementRoot?.getBoundingClientRect();
 
-      void Config.getConfig().then(config =>
-        invoke("show_discord_notification", {
-          payload,
-          x: (placementRect?.left ?? 0) + config.notificationOverlayX,
-          y: (placementRect?.top ?? 0) + config.notificationOverlayY,
-        })
-      );
+      void (async () => {
+        const [config, mainVisible] = await Promise.all([
+          Config.getConfig(),
+          pin ? getCurrentWindow().isVisible() : Promise.resolve(false),
+        ]);
+        if (sequence !== notificationSequence.current) return;
+
+        const x = (placementRect?.left ?? 0) + config.notificationOverlayX;
+        const y = (placementRect?.top ?? 0) + config.notificationOverlayY;
+        if (notificationTimer.current) clearTimeout(notificationTimer.current);
+
+        if (pin && mainVisible) {
+          setInlineNotification({ payload: event.payload, x, y });
+          notificationTimer.current = setTimeout(() => setInlineNotification(null), 3200);
+        } else {
+          setInlineNotification(null);
+          await invoke("show_discord_notification", { payload: event.payload, x, y });
+        }
+      })().catch(error => console.error("Could not display Discord notification", error));
     });
 
     return () => {
+      notificationSequence.current++;
       void unlisten.then(dispose => dispose());
     };
-  }, [location.pathname]);
+  }, [location.pathname, pin]);
 
   const { update } = useUpdate();
   const { visible } = useAppStore();
@@ -103,6 +121,12 @@ function App() {
         setAlignDirection={setHorizontalDirection}
       />
       <Toaster />
+      <div
+        className="pointer-events-none fixed z-50"
+        style={{ left: inlineNotification?.x, top: inlineNotification?.y }}
+      >
+        <NotificationCard notification={inlineNotification?.payload ?? null} />
+      </div>
       <Routes>
         <Route path="/" element={<MainView />} />
         <Route path="/channel" element={<ChannelView alignDirection={horizontal} />} />
