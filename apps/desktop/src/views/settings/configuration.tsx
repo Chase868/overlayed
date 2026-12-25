@@ -5,13 +5,15 @@ import { useConfigValue } from "@/hooks/use-config-value";
 import { emit } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Event } from "@/constants";
 import type { DiscordNotificationStatus } from "@/types";
+import type { DiscordNotificationPayload } from "@/views/notification-overlay";
 
 interface NotificationStatus {
   status: DiscordNotificationStatus;
   detail?: string;
+  lastNotificationAt?: number | null;
 }
 
 const INITIAL_NOTIFICATION_STATUS: NotificationStatus = { status: "connecting" };
@@ -43,9 +45,15 @@ export const Configuration = () => {
   const { value: hideTaskbarWhenPinned } = useConfigValue("hideTaskbarWhenPinned");
   const { value: minimizeToTray } = useConfigValue("minimizeToTray");
   const { value: voiceToTextEnabled } = useConfigValue("voiceToTextEnabled");
+  const [testPending, setTestPending] = useState(false);
+  const [testError, setTestError] = useState(false);
+  const testTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [notificationStatus, setNotificationStatus] = useState<NotificationStatus>(() => {
     try {
-      return JSON.parse(localStorage.getItem("overlayed:discord-notification-status") ?? "null") ?? INITIAL_NOTIFICATION_STATUS;
+      return (
+        JSON.parse(localStorage.getItem("overlayed:discord-notification-status") ?? "null") ??
+        INITIAL_NOTIFICATION_STATUS
+      );
     } catch {
       return INITIAL_NOTIFICATION_STATUS;
     }
@@ -58,6 +66,12 @@ export const Configuration = () => {
 
     return () => {
       void unlisten.then(dispose => dispose());
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (testTimer.current) clearTimeout(testTimer.current);
     };
   }, []);
 
@@ -85,6 +99,12 @@ export const Configuration = () => {
         <div className="min-w-0">
           <p className="text-sm font-medium">{notificationStatusLabel[notificationStatus.status]}</p>
           {notificationStatus.detail && <p className="text-xs text-zinc-400">{notificationStatus.detail}</p>}
+          <p className="text-xs text-zinc-400">
+            Last Discord notification event:{" "}
+            {notificationStatus.lastNotificationAt
+              ? new Date(notificationStatus.lastNotificationAt).toLocaleTimeString()
+              : "none this session"}
+          </p>
         </div>
         <button
           type="button"
@@ -99,6 +119,42 @@ export const Configuration = () => {
         Unpin the overlay to enter full-screen preview mode, then drag the speaker and notification preview chips to set
         their pinned positions.
       </p>
+      <div className="mx-2 flex items-center gap-3">
+        <button
+          type="button"
+          className="shrink-0 rounded border border-zinc-600 px-2 py-1 text-xs hover:bg-zinc-800 disabled:opacity-50"
+          disabled={testPending}
+          onClick={() => {
+            setTestError(false);
+            setTestPending(true);
+            testTimer.current = setTimeout(() => {
+              const payload: DiscordNotificationPayload = {
+                title: "Overlay test",
+                body: "Test notification",
+                iconUrl: null,
+                deepLink: "",
+                webUrl: "",
+                notificationType: "message",
+              };
+              void emit(Event.DiscordNotification, payload)
+                .catch(error => {
+                  console.error("Could not send test notification", error);
+                  setTestError(true);
+                })
+                .finally(() => setTestPending(false));
+            }, 10000);
+          }}
+        >
+          Test notification
+        </button>
+        <p className="text-xs text-zinc-400" role="status">
+          {testError
+            ? "Could not send the test notification."
+            : testPending
+              ? "Switch to the game now; the test will appear in 10 seconds."
+              : "Sends a local test after 10 seconds, without Discord."}
+        </p>
+      </div>
       <div className="flex items-center justify-between h-8 mx-2">
         <label
           htmlFor="discordNotificationOpacity"

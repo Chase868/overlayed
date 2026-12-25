@@ -115,6 +115,7 @@ class SocketManager {
   public version: string | undefined;
   private reauthorizeUnlisten: UnlistenFn | null = null;
   private notificationStatus: DiscordNotificationStatus = "connecting";
+  private lastNotificationAt: number | null = null;
   private notificationSubscribeTimer: ReturnType<typeof setTimeout> | null = null;
   private reauthNotificationPending = false;
   // @ts-expect-error need better types
@@ -319,6 +320,7 @@ class SocketManager {
     }
 
     if (payload.evt === RPCEvent.NOTIFICATION_CREATE) {
+      this.lastNotificationAt = Date.now();
       void this.setNotificationStatus("active");
       const notificationsEnabled = await Config.get("discordMessageNotifications");
 
@@ -741,7 +743,7 @@ class SocketManager {
       clearTimeout(this.notificationSubscribeTimer);
       this.notificationSubscribeTimer = null;
     }
-    const state = { status, detail };
+    const state = { status, detail, lastNotificationAt: this.lastNotificationAt };
     window.localStorage.setItem("overlayed:discord-notification-status", JSON.stringify(state));
     await emit(Event.DiscordNotificationStatus, state);
 
